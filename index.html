@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI Fitness Counter</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;700&display=swap" rel="stylesheet">
+
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            touch-action: manipulation;
+        }
+        #webcam {
+            transform: scaleX(-1);
+        }
+        #canvas-container {
+            position: relative;
+            width: 640px;
+            height: 480px;
+        }
+        #canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            transform: scaleX(-1);
+        }
+        .loader {
+            border: 8px solid #f3f3f3;
+            border-radius: 50%;
+            border-top: 8px solid #3498db;
+            width: 60px;
+            height: 60px;
+            animation: spin 1s linear infinite;
+        }
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+    </style>
+</head>
+
+<body class="bg-gray-900 text-white flex items-center justify-center min-h-screen p-4">
+
+<div class="w-full max-w-5xl mx-auto">
+
+    <h1 class="text-4xl font-bold text-center text-blue-400 mb-2">
+        AI Fitness Counter
+    </h1>
+    <p class="text-center text-gray-400 mb-6">
+        Push-ups • Squats • Bicep Curls • Pull-ups
+    </p>
+
+    <!-- Loading -->
+    <div id="loading" class="flex flex-col items-center justify-center h-96">
+        <div class="loader mb-4"></div>
+        <p id="loading-message">Loading AI model...</p>
+    </div>
+
+    <!-- Main Content -->
+    <div id="main-content" class="hidden flex flex-col lg:flex-row gap-8 justify-center items-center">
+
+        <!-- Camera -->
+        <div id="canvas-container" class="bg-gray-800 rounded-lg overflow-hidden shadow-lg">
+            <video id="webcam" autoplay playsinline class="w-full h-full"></video>
+            <canvas id="canvas"></canvas>
+        </div>
+
+        <!-- Control Panel -->
+        <div class="bg-gray-800 p-6 rounded-lg shadow-lg w-full lg:max-w-sm">
+
+            <!-- Workout Select -->
+            <div class="mb-6">
+                <label class="block text-sm text-gray-400 mb-2">Workout</label>
+                <select id="workout-select"
+                    class="w-full bg-gray-700 p-3 rounded-lg">
+                    <option value="pushup">Push-Up</option>
+                    <option value="squat">Squat</option>
+                    <option value="bicep">Bicep Curl</option>
+                    <option value="pullup">Pull-Up</option>
+                </select>
+            </div>
+
+            <div class="mb-4">
+                <p class="text-gray-400">Count</p>
+                <p id="count" class="text-6xl font-bold">0</p>
+            </div>
+
+            <div class="mb-4">
+                <p class="text-gray-400">Stage</p>
+                <p id="stage" class="text-3xl font-semibold text-yellow-400">-</p>
+            </div>
+
+            <div class="mb-4">
+                <p class="text-gray-400">Feedback</p>
+                <p id="feedback" class="text-lg text-green-400 h-12">
+                    Initializing...
+                </p>
+            </div>
+
+            <button id="reset-button"
+                class="w-full bg-blue-500 hover:bg-blue-600 p-3 rounded-lg font-bold">
+                Reset
+            </button>
+
+        </div>
+    </div>
+</div>
+
+<!-- TensorFlow -->
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs-core"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs-converter"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs-backend-webgl"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/pose-detection"></script>
+
+<script>
+const video = document.getElementById('webcam');
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+
+const countEl = document.getElementById('count');
+const stageEl = document.getElementById('stage');
+const feedbackEl = document.getElementById('feedback');
+const workoutSelect = document.getElementById('workout-select');
+const resetBtn = document.getElementById('reset-button');
+
+let detector;
+let counter = 0;
+let stage = 'up';
+let currentWorkout = 'pushup';
+
+workoutSelect.addEventListener('change', () => {
+    currentWorkout = workoutSelect.value;
+    counter = 0;
+    stage = 'up';
+    countEl.textContent = 0;
+    stageEl.textContent = '-';
+    feedbackEl.textContent = `Switched to ${currentWorkout}`;
+});
+
+resetBtn.onclick = () => {
+    counter = 0;
+    stage = 'up';
+    countEl.textContent = 0;
+    stageEl.textContent = '-';
+    feedbackEl.textContent = 'Reset done';
+};
+
+function calculateAngle(a, b, c) {
+    const radians =
+        Math.atan2(c.y - b.y, c.x - b.x) -
+        Math.atan2(a.y - b.y, a.x - b.x);
+    let angle = Math.abs(radians * 180 / Math.PI);
+    if (angle > 180) angle = 360 - angle;
+    return angle;
+}
+
+async function setupCamera() {
+    const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+    video.srcObject = stream;
+    return new Promise(r => video.onloadedmetadata = r);
+}
+
+async function loadModel() {
+    detector = await poseDetection.createDetector(
+        poseDetection.SupportedModels.MoveNet,
+        { modelType: poseDetection.movenet.modelType.SINGLEPOSE_LIGHTNING }
+    );
+}
+
+function drawPose(pose) {
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    pose.keypoints.forEach(k => {
+        if (k.score > 0.5) {
+            ctx.beginPath();
+            ctx.arc(k.x, k.y, 5, 0, Math.PI * 2);
+            ctx.fillStyle = '#00ff00';
+            ctx.fill();
+        }
+    });
+}
+
+function processWorkout(pose) {
+    if (currentWorkout === 'pushup') processPushup(pose);
+    if (currentWorkout === 'squat') processSquat(pose);
+    if (currentWorkout === 'bicep') processBicep(pose);
+    if (currentWorkout === 'pullup') processPullup(pose);
+}
+
+function processPushup(p) {
+    const s = p.keypoints.find(k => k.name === 'right_shoulder');
+    const e = p.keypoints.find(k => k.name === 'right_elbow');
+    const w = p.keypoints.find(k => k.name === 'right_wrist');
+    if (s.score > 0.5 && e.score > 0.5 && w.score > 0.5) {
+        const angle = calculateAngle(s, e, w);
+        if (angle > 160 && stage === 'down') counter++, stage = 'up';
+        if (angle < 90) stage = 'down';
+    }
+    updateUI();
+}
+
+function processSquat(p) {
+    const h = p.keypoints.find(k => k.name === 'left_hip');
+    const k = p.keypoints.find(k => k.name === 'left_knee');
+    const a = p.keypoints.find(k => k.name === 'left_ankle');
+    if (h.score > 0.5 && k.score > 0.5 && a.score > 0.5) {
+        const angle = calculateAngle(h, k, a);
+        if (angle > 160 && stage === 'down') counter++, stage = 'up';
+        if (angle < 90) stage = 'down';
+    }
+    updateUI();
+}
+
+function processBicep(p) {
+    const s = p.keypoints.find(k => k.name === 'right_shoulder');
+    const e = p.keypoints.find(k => k.name === 'right_elbow');
+    const w = p.keypoints.find(k => k.name === 'right_wrist');
+    if (s.score > 0.5 && e.score > 0.5 && w.score > 0.5) {
+        const angle = calculateAngle(s, e, w);
+        if (angle < 50) stage = 'up';
+        if (angle > 150 && stage === 'up') counter++, stage = 'down';
+    }
+    updateUI();
+}
+
+function processPullup(p) {
+    const s = p.keypoints.find(k => k.name === 'right_shoulder');
+    const w = p.keypoints.find(k => k.name === 'right_wrist');
+    if (s.score > 0.5 && w.score > 0.5) {
+        if (w.y < s.y && stage === 'down') counter++, stage = 'up';
+        if (w.y > s.y) stage = 'down';
+    }
+    updateUI();
+}
+
+function updateUI() {
+    countEl.textContent = counter;
+    stageEl.textContent = stage;
+}
+
+async function detect() {
+    const poses = await detector.estimatePoses(video);
+    if (poses.length) {
+        drawPose(poses[0]);
+        processWorkout(poses[0]);
+    }
+    requestAnimationFrame(detect);
+}
+
+async function main() {
+    await loadModel();
+    await setupCamera();
+    document.getElementById('loading').style.display = 'none';
+    document.getElementById('main-content').classList.remove('hidden');
+    detect();
+}
+
+main();
+</script>
+
+</body>
+</html>
